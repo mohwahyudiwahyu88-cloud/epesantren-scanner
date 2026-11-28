@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#064e3b">
+  <title>Scanner QR e-Pesantren</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;background:#f1f5f9;font-family:Arial,sans-serif;color:#0f172a;display:flex;align-items:center;justify-content:center;padding:18px}
+    .card{width:min(100%,480px);background:white;border-radius:20px;padding:22px;box-shadow:0 12px 35px #0f172a18}
+    h1{font-size:21px;margin:0 0 6px;color:#064e3b}p{font-size:13px;line-height:1.55;color:#475569}
+    #reader{width:100%;overflow:hidden;border-radius:14px;background:#0f172a;margin:16px 0}
+    #reader video{width:100%!important;max-height:430px!important;object-fit:cover;border-radius:14px}
+    button,select{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:11px;background:#fff;font-weight:700;margin-top:8px}
+    button{background:#065f46;color:#fff;border:0;cursor:pointer}button.secondary{background:#e2e8f0;color:#0f172a}
+    #status{padding:11px;border-radius:10px;background:#ecfdf5;color:#065f46;font-size:13px;margin-top:12px}
+    .small{font-size:11px;color:#64748b}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Scanner QR e-Pesantren</h1>
+    <p id="modeText">Pemindai Kartu Santri</p>
+    <label class="small" for="cameraSelect">Pilih kamera</label>
+    <select id="cameraSelect"><option value="">Mendeteksi kamera...</option></select>
+    <div id="reader"></div>
+    <button id="startBtn" type="button">Aktifkan Kamera</button>
+    <button id="stopBtn" type="button" class="secondary">Matikan Kamera</button>
+    <div id="status">Menyiapkan scanner...</div>
+    <p class="small">Pastikan izin kamera diberikan pada browser. Halaman ini harus dibuka melalui HTTPS GitHub Pages.</p>
+  </main>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const mode = params.get('mode') || 'absensi';
+  const nonce = params.get('nonce') || '';
+  const parentOrigin = params.get('parentOrigin') || '';
+  const statusEl = document.getElementById('status');
+  const selectEl = document.getElementById('cameraSelect');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  let scanner = null;
+  let isScanning = false;
+  let hasSent = false;
+
+  document.getElementById('modeText').textContent = mode === 'kasir'
+    ? 'Mode Kasir Kantin — scan QR Kartu Santri untuk memilih santri.'
+    : 'Mode Absensi — scan QR Kartu Santri untuk mencatat kehadiran.';
+
+  function status(message){ statusEl.textContent = message; }
+  function validSetup(){
+    if (!window.opener || !nonce || !parentOrigin) {
+      status('Halaman ini harus dibuka melalui tombol Scan di aplikasi e-Pesantren.');
+      startBtn.disabled = true;
+      return false;
+    }
+    try {
+      const origin = new URL(parentOrigin).origin;
+      if (origin !== parentOrigin || !/^https:\/\//.test(parentOrigin)) throw new Error('origin');
+    } catch(e) {
+      status('Alamat induk tidak valid. Buka scanner dari aplikasi e-Pesantren.');
+      startBtn.disabled = true;
+      return false;
+    }
+    return true;
+  }
+
+  async function stop(){
+    if(scanner && isScanning){
+      try{ await scanner.stop(); }catch(e){}
+    }
+    if(scanner){ try{ scanner.clear(); }catch(e){} }
+    scanner = null; isScanning = false;
+    status('Kamera dimatikan. Tekan Aktifkan Kamera untuk memulai kembali.');
+  }
+
+  async function start(cameraId){
+    if(!validSetup()) return;
+    if(typeof Html5Qrcode === 'undefined'){
+      status('Library scanner gagal dimuat. Periksa koneksi internet lalu muat ulang.'); return;
+    }
+    await stop();
+    scanner = new Html5Qrcode('reader');
+    try{
+      await scanner.start(cameraId || {facingMode:'environment'}, {fps:12, qrbox:{width:250,height:250}}, async (decodedText) => {
+        if(hasSent) return;
+        const code = String(decodedText || '').trim();
+        if(!code) return;
+        hasSent = true;
+        status('QR terbaca: ' + code + '. Mengirim hasil ke aplikasi...');
+        try{ await scanner.stop(); }catch(e){}
+        isScanning = false;
+        if(window.opener && !window.opener.closed){
+          window.opener.postMessage({type:'EPESANTREN_QR_RESULT', nonce, code}, parentOrigin);
+          status('Berhasil dikirim. Jendela scanner akan ditutup.');
+          setTimeout(() => window.close(), 700);
+        } else {
+          status('Aplikasi induk sudah tertutup. Hasil scan tidak dapat dikirim.');
+        }
+      }, () => {});
+      isScanning = true;
+      status('Kamera aktif. Arahkan QR Kartu Santri ke dalam kotak pemindai.');
+    }catch(err){
+      status('Tidak dapat mengaktifkan kamera. Izinkan akses kamera dan pastikan halaman dibuka melalui HTTPS.');
+      await stop();
+    }
+  }
+
+  async function loadCameras(){
+    if(!validSetup()) return;
+    try{
+      const cameras = await Html5Qrcode.getCameras();
+      if(!cameras.length){ status('Kamera tidak ditemukan pada perangkat ini.'); return; }
+      selectEl.innerHTML = cameras.map((c,i)=>`<option value="${c.id}">${(c.label || 'Kamera '+(i+1)).replace(/[<>]/g,'')}</option>`).join('');
+      const back = cameras.find(c=>/back|rear|environment/i.test(c.label));
+      if(back) selectEl.value = back.id;
+      status('Kamera ditemukan. Tekan Aktifkan Kamera.');
+    }catch(e){
+      status('Izin kamera belum diberikan atau kamera tidak tersedia. Tekan Aktifkan Kamera untuk meminta izin.');
+    }
+  }
+  startBtn.addEventListener('click',()=>start(selectEl.value || null));
+  stopBtn.addEventListener('click',stop);
+  selectEl.addEventListener('change',()=>{ if(isScanning) start(selectEl.value); });
+  window.addEventListener('beforeunload',()=>{ if(scanner && isScanning) scanner.stop().catch(()=>{}); });
+  loadCameras();
+})();
+</script>
+</body>
+</html>
